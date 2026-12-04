@@ -7,7 +7,7 @@ from .service import execute
 from .store import Store, fraction
 
 SCENARIOS = ('mix-ok', 'mix-denied', 'strip-ok', 'strip-denied', 'joint-ok', 'joint-denied',
-             'new-edge', 'cooling-interruption', 'thermal-refit')
+             'new-edge', 'cooling-interruption', 'thermal-refit', 'blend-ok')
 
 
 class Scenario:
@@ -321,6 +321,55 @@ def refit(s):
     return dict(joint=s.show('joint', 'seam'), previous=previous)
 
 
+def blend_path(s):
+    """Canonical F=90/C=110 joint ticket: forced plan, cell-by-cell redemption."""
+    s.send('mix.publish-grading', 'GF', 0, sieves=[1], passing=[10000])
+    s.send('mix.publish-grading', 'GC', 0, sieves=[1], passing=[0])
+    s.send('mix.aggregate-bin', 'AF', 0, mass=1000, component='AGG', grading='GF')
+    s.send('mix.aggregate-bin', 'AC', 0, mass=1000, component='AGG', grading='GC')
+    s.send('mix.binder-lot', 'D', 0, mass=1000, component='BIND')
+    pot_recipe = dict(sieves=[[1, [0, 10000]]], binder_ratio=['1/100', '1/1'],
+                      mass_range=[1, 100000], temperature=[0, 3000],
+                      heat_capacity=dict(AGG=1, BIND=1), evaporation=0)
+    s.send('mix.publish-recipe', 'PR', 0, **pot_recipe)
+    for name, bounds in (('RA', [4000, 6000]), ('RB', [5000, 5000])):
+        s.send('mix.publish-recipe', name, 0, sieves=[[1, bounds]],
+               binder_ratio=['1/4', '1/4'], mass_range=[1, 100000], temperature=[0, 3000],
+               heat_capacity=dict(AGG=1, BIND=1), evaporation=0)
+    s.send('strip.publish-rule', 'P', 0, density='5/2', thickness=[10, 15], cooling=10,
+           roller_temperature=[1400, 1500], initial=9000, increment=200,
+           prediction_min=9600, core_min=9600, cool_max=1300)
+    s.send('strip.open', 'road', 0, rule='P', cells=[
+        dict(id='a', rect=[0, 0, 100, 40], blend_recipe='RA'),
+        dict(id='b', rect=[100, 0, 200, 40], blend_recipe='RB'),
+        dict(id='d', rect=[0, 40, 100, 80])])
+    for pid, agg_mass, bind_mass, grading in (('F', 72, 18, 'GF'), ('C', 88, 22, 'GC')):
+        s.send('mix.produce', pid, 1, recipe='PR')
+        s.send('mix.charge', pid, 1, id=f'charge-{pid}', lines=[
+            dict(kind='aggregate_bin', source='AF' if grading == 'GF' else 'AC',
+                 mass=agg_mass, moisture=0, temperature=1500),
+            dict(kind='binder_lot', source='D', mass=bind_mass, temperature=1500)])
+        s.send('mix.release-batch', pid, 1)
+    ticket = s.send('blend.ticket', 'T', 10, strip='road',
+                    cells=[dict(cell='a', mass=100), dict(cell='b', mass=100)],
+                    pots=['F', 'C'])
+    assert ticket['detail']['plan'] == {'a': {'F': 40, 'C': 60},
+                                        'b': {'F': 50, 'C': 50}}, ticket['detail']['plan']
+    gate_a = s.send('blend.unload', 'T', 12, generation=1, id='gate-a', cell='a',
+                    temperature=1500,
+                    draws=[dict(batch='F', mass=40), dict(batch='C', mass=60)])
+    assert gate_a['detail']['residual']['plan'] == {'b': {'F': 50, 'C': 50}}
+    for i, offset in enumerate((0, 5, 10)):
+        s.send('strip.compact', 'road', 12 + offset, generation=1, cell='a', id=f'pass-{i}')
+    s.send('strip.core', 'road', 32, generation=1, cell='a', id='core-a',
+           x=10, y=10, density=9600)
+    s.send('strip.handover', 'road', 32, generation=1, cell='a')
+    s.send('blend.unload', 'T', 33, generation=1, id='gate-b', cell='b',
+           temperature=1500, draws=[dict(batch='F', mass=50), dict(batch='C', mass=50)])
+    return dict(ticket=s.show('blend', 'T'), strip=s.show('strip', 'road'),
+                cell_a=s.show('cell', 'road', 'a'))
+
+
 def run(scenario):
     with TemporaryDirectory(prefix='pave-') as directory:
         s = Scenario(Path(directory) / 'ledger.sqlite')
@@ -333,7 +382,7 @@ def run(scenario):
                 report = jointing(s, scenario.endswith('denied'))
             else:
                 report = {'new-edge': edge_path, 'cooling-interruption': interruption,
-                          'thermal-refit': refit}[scenario](s)
+                          'thermal-refit': refit, 'blend-ok': blend_path}[scenario](s)
             result = dict(scenario=scenario, receipts=s.receipts, report=report)
             if scenario == 'new-edge':
                 normal = Scenario(Path(directory) / 'normal.sqlite')

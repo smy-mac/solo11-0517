@@ -50,6 +50,9 @@ def snapshot(s, kind, identity, sub, generation, minute):
         receipt = s.receipt(identity)
         require(receipt is not None, 'EVENT_NOT_FOUND')
         return receipt
+    if kind == 'blend':
+        from .blend import snapshot as blend_snapshot
+        return blend_snapshot(s, identity)
     if kind in ('batch', 'aggregate', 'binder', 'sealant'):
         table = {'batch': 'mix_batch', 'aggregate': 'aggregate_bin', 'binder': 'binder_lot',
                  'sealant': 'sealant_batch'}[kind]

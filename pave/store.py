@@ -6,7 +6,7 @@ from fractions import Fraction
 
 ENTITIES = ('aggregate_bin binder_lot recipe_version grading_version mix_batch '
             'paving_strip paving_cell strip_rule joint joint_section joint_rule '
-            'sealant_spec sealant_batch substrate').split()
+            'sealant_spec sealant_batch substrate blend_ticket').split()
 EVIDENCE = ('actual_charge inventory_movement batch_decision unload_receipt roller_pass '
             'core_sample handover cut_receipt preparation_event seal_event cure_interval '
             'thermal_observation removal_receipt finish_decision').split()

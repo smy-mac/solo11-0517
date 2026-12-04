@@ -36,7 +36,7 @@ def open_strip(s, obj, d, g):
     s.get('strip_rule', rule)
     cells = {}
     for descriptor in array(d['cells']):
-        fields(descriptor, 'id rect', 'area rule')
+        fields(descriptor, 'id rect', 'area rule blend_recipe recipe')
         identity = name(descriptor['id'])
         require(identity not in cells, 'DUPLICATE_OBJECT')
         rect = array(descriptor['rect'], 4)
@@ -50,8 +50,13 @@ def open_strip(s, obj, d, g):
             require(not (overlap((a, c), (x0, x1)) and overlap((b, e), (y0, y1))), 'CELL_OVERLAP')
         version = name(descriptor.get('rule', rule))
         s.get('strip_rule', version)
+        blend_name = descriptor.get('blend_recipe', descriptor.get('recipe'))
+        blend_recipe = name(blend_name) if blend_name is not None else None
+        if blend_recipe is not None:
+            s.get('recipe_version', blend_recipe)
         cells[identity] = dict(id=identity, strip=obj, rect=rect, area=area, rule=version,
-                               generation=1, state='awaiting-unload', effective_passes=0,
+                               blend_recipe=blend_recipe, generation=1, state='awaiting-unload',
+                               effective_passes=0,
                                edges={side: edge(rect, side)[3] - edge(rect, side)[2] for side in EDGES})
     for identity, cell in cells.items():
         neighbors = {}
@@ -112,6 +117,7 @@ def unload(s, obj, d, g):
         seen.add(cid)
         cell = current(s, obj, cid, integer(allocation['generation'], 1))
         require(cell['state'] == 'awaiting-unload', 'CELL_ALREADY_UNLOADED')
+        require(not cell.get('blend_recipe'), 'BLEND_TICKET_REQUIRED')
         cells.append((cell, integer(allocation['mass'], 1)))
     require(sum(m for _, m in cells) == mass, 'ALLOCATION_MISMATCH')
     receipt = dict(d, minute=s.minute, event_id=s.event_id, batch_temperature=batch['temperature'],
@@ -173,7 +179,9 @@ def action(s, obj, d, g, kind):
         s.record('removal_receipt', owner, g, s.event_id, evidence)
         cell.update(state='removed', removal=evidence)
         new_cell = {k: cell[k] for k in ('id', 'strip', 'rect', 'area', 'edges', 'neighbors')}
-        new_cell.update(generation=g + 1, rule=next_rule, state='awaiting-unload', effective_passes=0)
+        new_cell.update(generation=g + 1, rule=next_rule,
+                         blend_recipe=cell.get('blend_recipe'), state='awaiting-unload',
+                         effective_passes=0)
         s.put('paving_cell', key(obj, cid, g + 1), new_cell, new=True)
         strip = s.get('paving_strip', obj, ordered=False)
         strip['cells'][cid] = g + 1

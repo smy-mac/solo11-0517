@@ -9,7 +9,7 @@ python3 -B -m pave demo --scenario new-edge
 python3 -B -m unittest
 ```
 
-`demo` 每次从独立临时账本开始，返回回执和最终报告。场景还有 `mix-ok`、`mix-denied`、`strip-ok`、`strip-denied`、`joint-ok`、`joint-denied`、`cooling-interruption`、`thermal-refit`。演示中的载荷由 `pave/demo.py` 构造，手工建账可以通过同样的公开命令逐条载入。
+`demo` 每次从独立临时账本开始，返回回执和最终报告。场景还有 `mix-ok`、`mix-denied`、`strip-ok`、`strip-denied`、`joint-ok`、`joint-denied`、`cooling-interruption`、`thermal-refit`、`blend-ok`。演示中的载荷由 `pave/demo.py` 构造，手工建账可以通过同样的公开命令逐条载入。
 
 ## 写入和查询
 
@@ -22,7 +22,7 @@ python3 -B -m pave show --db /tmp/pave-training.sqlite batch outside
 python3 -B -m pave show --db /tmp/pave-training.sqlite event supply-1
 ```
 
-`show` 也可用 `aggregate A`、`binder D`、`sealant standard` 查逐源账，或用 `strip road`、`joint seam` 查当前全貌。`cell road a`、`section seam x` 可加 `--generation 1` 查旧代，或用 `--minute 20` 查询有效碾压余时或清理时效。查询分钟用于当前快照的公式求值，历史决定保留原有评价时点和证据。
+`show` 也可用 `aggregate A`、`binder D`、`sealant standard` 查逐源账，或用 `strip road`、`joint seam` 查当前全貌，或用 `blend T` 查合铺单（格代次、建议配料、各锅实时余额、逐格开闸回执与残料依据）。`cell road a`、`section seam x` 可加 `--generation 1` 查旧代，或用 `--minute 20` 查询有效碾压余时或清理时效。查询分钟用于当前快照的公式求值，历史决定保留原有评价时点和证据。
 
 相同事件键及规范化载荷返回原回执。`EVENT_CONFLICT` 表示同键异文。业务拒绝保留回执，补办使用新键并以 `retry_of` 引用原事件。SQLite 故障回滚业务和回执，查无原回执后可以重传原键。分钟在实际影响对象、库存与依赖上单调递增，同分钟按提交序号排序。退出码 `0` 对应 `accepted` 和 `accepted_nonconforming`，`2` 对应 `rejected`，`3` 对应 `storage_failure`。`accepted_nonconforming` 表示已经发生的实作或已记录的核定未满足条件。
 
@@ -54,6 +54,31 @@ python3 -B -m pave show --db /tmp/pave-training.sqlite event supply-1
 | `strip remove` | `cell`, 实清 `mass`，可选新代 `rule` |
 
 条带格从 `awaiting-unload` 到 `awaiting-handover`，达标后 `handed-over`。未移交格可清除至 `removed`，原扣锅质量转废。已放行自产锅和独立外供锅共享卸料入口。每格厚度使用该格实卸量、面积和规则密度。25000 g、1000000 mm²、5/2 g/cm³ 得到 10 mm，少 1 g 发出 `THICKNESS_LOW`。越过冷却有效窗的遍次保留 `ROLLER_TOO_COLD` 或 `ROLLER_TOO_HOT`，预测值保持不变。移交同时检查 `PREDICTED_DENSITY_LOW`、`CORE_MISSING`、`CORE_DENSITY_LOW`、`NOT_COOL` 等。`CORE_OUTSIDE_CELL` 使用半开矩形判定。
+
+## 合铺（blend）
+
+几个已放行锅合铺一条带、但各格筛分门槛不同时，用合铺单逐格兑现。主实现为 `pave/blend.py`，经同一事件入口接入（系统名 `blend`），重复测试在 `test_blend.py`（`python3 -B -m unittest` 一并运行）。
+
+开条带时可给个别格绑定合铺配方版本（`mix publish-recipe` 发布的版本，取其各筛孔上下限与油石比限值；格自身的 `rule` 仍是厚度/密度/碾压用的施工规则）：
+
+```json
+{"id":"a","rect":[0,0,100,40],"blend_recipe":"RA"}
+```
+
+`blend_recipe` 也接受别名 `recipe`；未绑定的格仍是普通格，照常走 `strip unload`，也可以使用这些锅的未扣余额。绑定了合铺配方的格不能再走普通单锅卸料（`BLEND_TICKET_REQUIRED`）。
+
+| 命令 | `data` 字段 |
+| --- | --- |
+| `blend ticket` | `strip`，`cells`（每项 `cell`、整克 `mass`，可选 `generation` 核对当前代次、`recipe` 覆盖格绑定），`pots`（可用锅号数组） |
+| `blend unload` | 卸料单 `id`、`cell`、实测 `temperature`、`draws`（每项 `batch`、整克 `mass`）；格代次走事件顶层 `generation`，事件 `object` 为合铺单号（`data.ticket` 可显式给出） |
+
+锅成分只认 `mix release-batch` 已落账的放行结果：`decision.mass/dry/binder/sieves[].passing`。同一锅视为均匀混合，从一锅取 `x` 整克即按 `x / 原放行质量` 比例带走干集料、沥青和各孔干料通过量；合铺先加总，再以合计干集料为分母算各孔通过率与油石比，全程 `Fraction` 精确运算。待放行锅（`BATCH_NOT_RELEASED`）、筛分证据不齐的锅和只有凭证/重量/温度的外供锅（`BLEND_SOURCE_EVIDENCE_MISSING`）不能作料源；某格配方需要而锅证据缺少的孔径不参与该格配料。
+
+**日常签发口径选定为“可兑现范围”（`mode="feasible-range"`，申请人无需填模式）。** `blend ticket` 签发前用精确整数规划为整张单找出一套可行配料：每格配方（全部筛孔与油石比）达标、`mass` 按该格面积与施工规则密度算出的厚度落在 `thickness` 区间、各格从同一锅取量合计不超过实账 `remaining`。签发文只存建议配料 `plan`、逐格依据 `basis`（精确通过率/油石比/厚度）和预计余额，**不扣料、不预占锅**；整单无解返回 `BLEND_INFEASIBLE`。
+
+开闸 `blend unload` 对一格按秤上实际的逐锅克数受理，先核该格实配与厚度，再按扣除本笔后的锅余额，证明同单所有未铺格仍存在一套合格整数配料（残料方案写入回执 `residual`，实际克数与逐锅实带干料/沥青写入 `draws`）。任一层不过即整笔回滚：该格实配不合格给 `SIEVE_LOW/SIEVE_HIGH/BINDER_RATIO`；锅余额不足给 `INSUFFICIENT_BATCH`；本格自身合格但会使其余格做不完给 `BLEND_RESIDUAL_INFEASIBLE`。受理后在同一事务内逐锅扣账并写 `inventory_movement`（带 `ticket/cell/generation` 链接）、记 `unload_receipt`（属条带 `road` 的卸料实绩），并把格推进到 `awaiting-handover`，其 `unload` 含现场 `temperature` 与事件 `minute`，后续 `strip compact/core/handover` 与 `compaction.py` 原规则完全不变。同一 `event_id` 重送返回原回执；合铺单与回执可用 `show blend <ticket>`、`show event <event_id>`、`show strip <strip>`（`unloads` 含合铺卸料）查询。拆除未移交格走原 `strip remove`：旧代质量转废、新代次继承 `blend_recipe`；旧单只快照旧代次，不能给新代次开闸（`STALE_GENERATION`），新代次需另开合铺单。
+
+训练核对数：细锅 F 单孔通过率 100%、粗锅 C 为 0%，两锅干集料∶沥青均为 4∶1（油石比 1/4）；A 格允许该孔 40%–60%（`[4000,6000]` 基点），B 格恰好 50%（`[5000,5000]`），两格各 100 g、厚度规则允许。F 余 90、C 余 110 时，签发唯一紧平衡为 A `F40/C60`、B `F50/C50`；此时 A 报 `F41/C59` 虽自身达标，开闸必被 `BLEND_RESIDUAL_INFEASIBLE` 挡住。另一账 F 被普通卸料先用 1 g（余 89）、C 补到 111（总重仍 200），同样申请签发即 `BLEND_INFEASIBLE`。两锅均余 110 时，A 实报 `F60/C40`（恰在 60% 边界）可当场受理，回执残料证明 B 仍可 `F50/C50`；此后普通格从 F 卸 1 g（F 余 49），B 的 `F50/C50` 报送即被拒。
 
 ## 分段灌封
 
