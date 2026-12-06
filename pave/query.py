@@ -6,12 +6,19 @@ from .store import key, require
 def cell(s, strip, cid, generation, minute):
     owner = key(strip, cid)
     result = s.get('paving_cell', key(strip, cid, generation), ordered=False)
-    for table in ('roller_pass', 'core_sample', 'handover', 'removal_receipt'):
+    for table in ('roller_pass', 'core_sample', 'handover', 'removal_receipt', 'milling_receipt'):
         result[table + '_history'] = s.history(table, owner, generation)
     rule = s.get('strip_rule', result['rule'], ordered=False)
     result['rules'] = rule
     result['decisions'] = s.decisions('strip.handover', strip, 'cell', cid, generation)
-    if 'unload' in result:
+    if result.get('unload', {}).get('retained'):
+        # Retained blocks keep the original cell's handover; they do not get a
+        # fresh thickness/core assessment from the reduced material share.
+        result['retained_basis'] = result['handover']
+        result['assessment'] = dict(reasons=[], retained=True,
+                                    origin_cell=result['unload']['origin_cell'],
+                                    origin_generation=result['unload']['origin_generation'])
+    elif 'unload' in result:
         evaluated = max(result['unload']['minute'], minute)
         result['assessment'] = compaction.decision(result, rule, evaluated, result['core_sample_history'])
         result['roller_window'] = compaction.window(result, rule, minute)
@@ -23,7 +30,7 @@ def cell(s, strip, cid, generation, minute):
 def section(s, jid, cid, generation, minute):
     result = s.get('joint_section', key(jid, cid, generation), ordered=False)
     for table in ('cut_receipt', 'preparation_event', 'seal_event', 'cure_interval',
-                  'thermal_observation', 'removal_receipt', 'finish_decision'):
+                  'thermal_observation', 'removal_receipt', 'finish_decision', 'milling_removal'):
         result[table + '_history'] = s.history(table, key(jid, cid), generation)
     rule = s.get('joint_rule', result['rule'], ordered=False)
     result['rules'] = rule
@@ -45,11 +52,23 @@ def show(s, kind, identity, sub=None, generation=None, minute=None):
         return snapshot(s, kind, identity, sub, generation, minute)
 
 
+def milling(s, plan_id):
+    plan = s.get('milling_plan', plan_id, ordered=False)
+    receipts = s.history('milling_receipt', key(plan['strip'], plan['cell']),
+                         plan['generation'])
+    plan['milling_receipt_history'] = receipts
+    plan['milling_removals'] = [removal for receipt in receipts
+                                for removal in receipt['removals']]
+    return plan
+
+
 def snapshot(s, kind, identity, sub, generation, minute):
     if kind == 'event':
         receipt = s.receipt(identity)
         require(receipt is not None, 'EVENT_NOT_FOUND')
         return receipt
+    if kind == 'milling':
+        return milling(s, identity)
     if kind in ('batch', 'aggregate', 'binder', 'sealant'):
         table = {'batch': 'mix_batch', 'aggregate': 'aggregate_bin', 'binder': 'binder_lot',
                  'sealant': 'sealant_batch'}[kind]

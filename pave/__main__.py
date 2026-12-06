@@ -33,7 +33,8 @@ def parser():
     demo.add_argument('--scenario', choices=SCENARIOS, required=True)
     show = sub.add_parser('show')
     show.add_argument('--db', required=True)
-    show.add_argument('kind', choices=('event', 'batch', 'aggregate', 'binder', 'sealant', 'strip', 'cell', 'joint', 'section'))
+    show.add_argument('kind', choices=('event', 'batch', 'aggregate', 'binder', 'sealant', 'strip',
+                                       'cell', 'joint', 'section', 'milling'))
     show.add_argument('object')
     show.add_argument('sub', nargs='?')
     show.add_argument('--generation', type=int)

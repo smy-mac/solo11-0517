@@ -162,6 +162,7 @@ def action(s, obj, d, g, kind):
     rules = s.get('joint_rule', version)
     state = section['state']
     sealed = section.get('seal')
+    require(state != 'removed', 'SECTION_RETIRED')
     evidence = dict(event_id=s.event_id, minute=s.minute, generation=g, version=version)
     reasons = []
     receipt_id = s.event_id
