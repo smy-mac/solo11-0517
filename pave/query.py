@@ -58,8 +58,16 @@ def snapshot(s, kind, identity, sub, generation, minute):
         if kind == 'batch':
             state['charges'] = s.history('actual_charge', identity)
             state['decisions'] = s.history('batch_decision', identity)
+            state['topup_samples'] = s.history('topup_sample', identity)
+            state['events'] = {item['event_id']: item for item in state['decisions']}
+            for sample in state['topup_samples']:
+                state['events'][sample['charge_id']] = sample
+                state['events'][sample['event_id']] = sample
             if 'recipe' in state:
                 state['rules'] = s.get('recipe_version', state['recipe'], ordered=False)
+            if sub is not None:
+                require(sub in state.get('topups', {}), 'MISSING_SOURCE')
+                return state['topups'][sub]
         return state
     paving = kind in ('strip', 'cell')
     table, child_table, listing = ('paving_strip', 'paving_cell', 'cells') if paving else ('joint', 'joint_section', 'sections')

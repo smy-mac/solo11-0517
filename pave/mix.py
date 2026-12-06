@@ -122,14 +122,9 @@ def totalize(charges):
     return dry, water, binder, heat, capacity, aggregates
 
 
-def release(s, obj, d, gen):
-    fields(d)
-    batch = s.get('mix_batch', obj)
-    require(batch['state'] in ('in-pot', 'held'), 'BATCH_CLOSED')
-    require(batch['state'] != 'held' or batch.get('last_charge') != batch.get('assessed_charge'),
-            'ADDITIONAL_CHARGE_REQUIRED')
-    rule = s.get('recipe_version', batch['recipe'])
-    dry, water, binder, heat, capacity, aggregates = totalize(s.history('actual_charge', obj))
+def assess(rule, charges):
+    """Qualify the exact totals of any charge history without recording an event."""
+    dry, water, binder, heat, capacity, aggregates = totalize(charges)
     mass = dry + binder
     evaporation = water * rational(rule['evaporation'])
     result = {k: exact(v) for k, v in dict(dry=dry, water=water, binder=binder, mass=mass,
@@ -161,6 +156,20 @@ def release(s, obj, d, gen):
             reasons.append('BATCH_TEMPERATURE')
     else:
         reasons.append('NO_HEAT_CAPACITY')
+    result['reasons'] = reasons
+    return result
+
+
+def release(s, obj, d, gen):
+    fields(d)
+    batch = s.get('mix_batch', obj)
+    require(batch['state'] in ('in-pot', 'held'), 'BATCH_CLOSED')
+    require(batch['state'] != 'held' or batch.get('last_charge') != batch.get('assessed_charge'),
+            'ADDITIONAL_CHARGE_REQUIRED')
+    rule = s.get('recipe_version', batch['recipe'])
+    result = assess(rule, s.history('actual_charge', obj))
+    reasons = result.pop('reasons')
+    mass = fraction(result['mass'])
     result.update(event_id=s.event_id, minute=s.minute, reasons=reasons, version=batch['recipe'])
     batch.update(state='held' if reasons else 'released', decision=result,
                  assessed_charge=batch.get('last_charge'))

@@ -9,7 +9,7 @@ ENTITIES = ('aggregate_bin binder_lot recipe_version grading_version mix_batch '
             'sealant_spec sealant_batch substrate').split()
 EVIDENCE = ('actual_charge inventory_movement batch_decision unload_receipt roller_pass '
             'core_sample handover cut_receipt preparation_event seal_event cure_interval '
-            'thermal_observation removal_receipt finish_decision').split()
+            'thermal_observation removal_receipt finish_decision topup_sample').split()
 RATIONAL = {'binder_ratio', 'mass_range', 'evaporation', 'density', 'alpha',
             'strain', 'thickness', 'cooling', 'heat_capacity'}
 
@@ -177,12 +177,19 @@ class Store:
                         (owner, generation, identity, dump(value), self.seq))
 
     def history(self, table, owner, generation=None):
+        if table not in self.tables():
+            return []
         sql = f'SELECT data FROM {table} WHERE owner=?'
         params = [owner]
         if generation is not None:
             sql += ' AND generation=?'
             params.append(generation)
         return [json.loads(row[0]) for row in self.db.execute(sql + ' ORDER BY event_seq', params)]
+
+    def tables(self):
+        """Ledger tables present in this database (older ledgers lack new ones)."""
+        return {row[0] for row in self.db.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'")}
 
     def receipt(self, event_id):
         row = self.db.execute('SELECT receipt FROM events WHERE event_id=?', (event_id,)).fetchone()

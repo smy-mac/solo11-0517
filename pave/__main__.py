@@ -63,8 +63,11 @@ def main(argv=None):
                     store.initialize()
                     output.update(version=1)
                 elif args.system == 'show':
-                    require((args.sub is not None) == (args.kind in ('cell', 'section')))
-                    require(args.generation is None or args.sub is not None)
+                    if args.kind in ('cell', 'section'):
+                        require(args.sub is not None)
+                    elif args.kind != 'batch':
+                        require(args.sub is None)
+                    require(args.generation is None or args.kind in ('cell', 'section'))
                     if args.generation is not None:
                         integer(args.generation, 1)
                     if args.minute is not None:

@@ -37,8 +37,18 @@ python3 -B -m pave show --db /tmp/pave-training.sqlite event supply-1
 | `mix produce` | `recipe`，可选 `plan`（`target_mass` 和 `sources`，每条来源含 `kind` 与 `source`） |
 | `mix charge` | 投料单 `id` 和 `lines`，每行含 `kind`（`aggregate_bin` 或 `binder_lot`）、`source`、`mass`、`temperature`，集料另填 `moisture` |
 | `mix release-batch` / `mix discard` | `{}` |
+| `mix topup-plan` | `id`, 可选 `samples`（1 或 2，默认 1）, `bins`（每项 `source`, `step`, `limit`）, `binder`（`source`, `temperature`, `step`, `limit`）, `scenarios`（每项按仓名给出 `moisture` 与 `temperature`） |
+| `mix topup-confirm` | `id`, `samples`（按仓给出的 `source`, `moisture`, `temperature`）, `lines`（每行 `kind`, `source`, `mass`, `temperature`，集料另填 `moisture`） |
 
 锅从 `in-pot` 开始。投料扣湿料和沥青账。干料进入筛分分母，干料与沥青均进入热容之和。训练模型全蒸发且无锅体散热。`release-batch` 将合格锅转为 `released`，失败锅转为 `held`，可沿用原配方追加真实投料再核定或 `discarded` 报废。`SIEVE_LOW/HIGH` 的证据按孔列出，另有 `BINDER_RATIO`、`BATCH_MASS`、`BATCH_TEMPERATURE`、`NO_DRY_AGGREGATE`、`NO_BINDER`、`NO_HEAT_CAPACITY`。正常小锅产量 220 g，实水 10 g，筛分 4400、7100，热量 372000，扣项 2400，热容 240，出锅温度 1540。沥青温度降低 6 单位时，出锅温度为 1539。
+
+### 补料单
+
+`topup-plan` 只为已有不合格 `batch_decision` 的 `held` 锅开单。`scenarios` 的每一行是一整组联合工况，同一行给出所有备选仓的含水率与料温。一次抽检取一仓的两个读数，`samples` 为额度（1 或 2）。开单以锅内已落账的实投为起点，用同一配方核算追加后的筛孔、油石比、锅重与扣蒸发耗热后的温度；追加量可来自多仓，但每条指令必须满足库存与投料步长，并对当前读数仍无法区分的每种工况都合格。不同仓的读数只沿同一行推算，不会跨行拼接。
+
+派生的 `plans` 为每种首仓的决策树。每个分支是 `charge`（含 `lines` 与湿集料用量）、`sample`（`options` 为第二仓的树）或 `hold`。投料只能来自已抽检的仓，因此未抽检的仓既不能计量也不能补。`recommended` 在覆盖工况数最多者中选湿集料用量上限最小的一张；开单回执的 `summary` 给出推荐首仓、覆盖的工况行号与该上限。开单不扣料、不占库，也不改变锅况。
+
+`topup-confirm` 以 `samples` 沿已签分支走到一个 `charge`，核对 `lines` 与签名指令逐行一致、集料读数仍属同一行、沥青温度与开单一致、锅的实投与放行依据未变（否则 `TOPUP_BASIS_CHANGED`）。通过后在同一写事务内按实时余额重新走 `mix charge` 与 `release-batch`，整单要么全部扣库并写出正式放行，要么因 `INSUFFICIENT_STOCK` 等整体回滚。回执以同一事件号关联抽检、实投与放行；`show batch POT SHEET` 可查看单据，`show batch POT` 的 `topup_samples` 含每次确认的抽检与放行。同键重送返回原回执，已放行的锅不会再次扣料。未开补料单的锅仍按原有实投、放行与卸料流程办理。
 
 ## 条带施工
 

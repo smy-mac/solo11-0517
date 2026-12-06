@@ -198,3 +198,191 @@ class Baseline(unittest.TestCase):
         self.assertEqual(len(report['finish_decision_history']), 1)
         self.assertEqual(report['placed_volume'], 5000)
         self.assertEqual(s.show('sealant', 'standard')['remaining'], 25000)
+
+
+def topup_plant(s):
+    """One held batch of 105 g, a five-gram binder shortage and two usable bins."""
+    s.send('mix.publish-grading', 'G', 0, sieves=[100], passing=[5000])
+    s.send('mix.aggregate-bin', 'A', 0, mass=225, component='A', grading='G')
+    s.send('mix.aggregate-bin', 'B', 0, mass=100, component='B', grading='G')
+    s.send('mix.binder-lot', 'D', 0, mass=10, component='D')
+    s.send('mix.publish-recipe', 'R', 0, sieves=[[100, [5000, 5000]]],
+           binder_ratio=['1/20', '1/20'], mass_range=[210, 210],
+           temperature=[150, 151], heat_capacity=dict(A=1, B=1, D=1), evaporation=0)
+    s.send('mix.produce', 'pot', 1, recipe='R')
+    s.send('mix.charge', 'pot', 1, id='base', lines=[
+        dict(kind='aggregate_bin', source='A', mass=100, moisture=0, temperature=150),
+        dict(kind='binder_lot', source='D', mass=5, temperature=150)])
+    return s.send('mix.release-batch', 'pot', 1, expect=defective('BATCH_MASS'))
+
+
+TOPUP_SCENARIOS = [
+    dict(A=dict(moisture=2000, temperature=150), B=dict(moisture=0, temperature=130)),
+    dict(A=dict(moisture=2000, temperature=151), B=dict(moisture=0, temperature=130)),
+    dict(A=dict(moisture=2000, temperature=130), B=dict(moisture=0, temperature=150)),
+    dict(A=dict(moisture=2000, temperature=130), B=dict(moisture=0, temperature=130))]
+
+
+def topup_sheet(s, at, identity='T1', samples=1):
+    return s.send('mix.topup-plan', 'pot', at, id=identity, samples=samples,
+                  bins=[dict(source='A', step=1, limit=125), dict(source='B', step=1, limit=100)],
+                  binder=dict(source='D', temperature=150, step=1, limit=5),
+                  scenarios=TOPUP_SCENARIOS)
+
+
+def branch(tree, sources, readings):
+    """Walk a signed decision tree by sampled bin and reading."""
+    node = tree
+    steps = list(zip(sources, readings))
+    while steps:
+        source, reading = steps.pop(0)
+        assert node['source'] == source, (node['source'], source)
+        node = [item for item in node['branches']
+                if (item['moisture'], item['temperature']) == reading][0]
+        if steps:
+            node = [option for option in node['options'] if option['source'] == steps[0][0]][0]
+    return node
+
+
+class Topup(Baseline):
+    def test_sheet_plans_and_recommendation(self):
+        s = self.s
+        topup_plant(s)
+        receipt = topup_sheet(s, 2)
+        detail = receipt['detail']
+        self.assertEqual(detail['recommended'], dict(first='A', coverage=[0, 1],
+                                                     max_wet=store.exact(125)))
+        plans = {plan['first']: plan for plan in detail['plans']}
+        self.assertEqual(plans['A']['coverage'], [0, 1])
+        self.assertEqual(plans['B']['coverage'], [2])
+        self.assertEqual(store.fraction(plans['A']['max_wet']), 125)
+        self.assertEqual(store.fraction(plans['B']['max_wet']), 100)
+        # Scenario 3 saves 100 g with B but A covers one more condition.
+        self.assertTrue(plans['A']['recommended'])
+        node = branch(plans['B']['tree'], ['B'], [(0, 150)])
+        self.assertEqual(node['action'], 'charge')
+        self.assertEqual([(line['source'], line['mass']) for line in node['charge']['lines']],
+                         [('B', 100), ('D', 5)])
+        node = branch(plans['A']['tree'], ['A'], [(2000, 130)])
+        self.assertEqual(node['action'], 'hold')
+        # Opening the sheet changes neither stock nor the batch.
+        self.assertEqual(s.show('aggregate', 'B')['remaining'], 100)
+        self.assertEqual(s.show('batch', 'pot')['state'], 'held')
+
+    def test_two_samples_save_three_and_hold_fourth(self):
+        s = self.s
+        topup_plant(s)
+        detail = topup_sheet(s, 2, 'T2', samples=2)['detail']
+        plan = [p for p in detail['plans'] if p['first'] == 'B'][0]
+        self.assertEqual(plan['coverage'], [0, 1, 2])
+        self.assertEqual(branch(plan['tree'], ['B'], [(0, 150)])['action'], 'charge')
+        self.assertEqual(branch(plan['tree'], ['B', 'A'], [(0, 130), (2000, 150)])['action'], 'charge')
+        self.assertEqual(branch(plan['tree'], ['B', 'A'], [(0, 130), (2000, 130)])['action'], 'hold')
+
+    def test_independent_rows_are_not_spliced(self):
+        s = self.s
+        topup_plant(s)
+        detail = topup_sheet(s, 2, 'T2', samples=2)['detail']
+        plan = [p for p in detail['plans'] if p['first'] == 'A'][0]
+        sandy = [item for item in plan['tree']['branches']
+                 if (item['moisture'], item['temperature']) == (2000, 130)][0]
+        self.assertEqual(sandy['action'], 'sample')
+        self.assertEqual(sandy['scenarios'], [2, 3])
+        option = [item for item in sandy['options'] if item['source'] == 'B'][0]
+        self.assertEqual(branch(option, ['B'], [(0, 150)])['action'], 'charge')
+        self.assertEqual(branch(option, ['B'], [(0, 130)])['action'], 'hold')
+        # No charge is issued from A's reading alone for the merged rows.
+        self.assertNotIn('charge', sandy)
+
+    def test_confirm_commits_and_releases_once(self):
+        s = self.s
+        topup_plant(s)
+        paving(s)
+        detail = topup_sheet(s, 2, 'T2', samples=2)['detail']
+        plan = [p for p in detail['plans'] if p['first'] == 'B'][0]
+        sample = dict(source='B', moisture=0, temperature=150)
+        s.send('mix.topup-confirm', 'pot', 3, id='T2', samples=[sample], lines=[
+            dict(kind='aggregate_bin', source='B', mass=100, moisture=0, temperature=150),
+            dict(kind='binder_lot', source='D', mass=5, temperature=150)])
+        batch = s.show('batch', 'pot')
+        self.assertEqual(batch['state'], 'released')
+        self.assertEqual(store.fraction(batch['remaining']), 210)
+        self.assertEqual(batch['topup_samples'][0]['id'], 'T2')
+        self.assertEqual(s.show('aggregate', 'B')['remaining'], 0)
+        unload(s, 'pot', 10, mass=200)
+        self.assertEqual(store.fraction(s.show('batch', 'pot')['remaining']), 10)
+        s.reopen_and_replay()
+        self.assertEqual(store.fraction(s.show('batch', 'pot')['remaining']), 10)
+        self.assertEqual(s.show('batch', 'pot')['topup_samples'][0]['id'], 'T2')
+
+    def test_stock_contention_leaves_other_ledger(self):
+        s = self.s
+        topup_plant(s)
+        detail = topup_sheet(s, 2, 'T2', samples=2)['detail']
+        plan = [p for p in detail['plans'] if p['first'] == 'B'][0]
+        s.send('mix.produce', 'rival', 2, recipe='R')
+        s.send('mix.charge', 'rival', 2, id='rival-charge', lines=[
+            dict(kind='aggregate_bin', source='B', mass=1, moisture=0, temperature=150)])
+        refused = s.send('mix.topup-confirm', 'pot', 3, id='T2', samples=[
+            dict(source='B', moisture=0, temperature=150)], lines=[
+            dict(kind='aggregate_bin', source='B', mass=100, moisture=0, temperature=150),
+            dict(kind='binder_lot', source='D', mass=5, temperature=150)],
+            expect=rejected('INSUFFICIENT_STOCK'))
+        self.assertEqual(s.show('aggregate', 'B')['remaining'], 99)
+        self.assertEqual(s.show('batch', 'pot')['state'], 'held')
+        self.assertEqual(len(s.show('batch', 'pot')['charges']), 1)
+        self.assertEqual(s.show('batch', 'pot')['decisions'][0]['reasons'], ['BATCH_MASS'])
+
+    def test_wrong_branch_and_moved_basis(self):
+        s = self.s
+        topup_plant(s)
+        topup_sheet(s, 2, 'T2', samples=2)
+        # B at 130 is ambiguous in a two-sample plan, so it is not a charge yet.
+        s.send('mix.topup-confirm', 'pot', 3, id='T2', samples=[
+            dict(source='B', moisture=0, temperature=130)], lines=[
+            dict(kind='aggregate_bin', source='B', mass=100, moisture=0, temperature=150),
+            dict(kind='binder_lot', source='D', mass=5, temperature=150)],
+            expect=rejected('TOPUP_BRANCH_INCOMPLETE'))
+        s.send('mix.topup-confirm', 'pot', 3, id='T2', samples=[
+            dict(source='B', moisture=0, temperature=140)], lines=[
+            dict(kind='aggregate_bin', source='B', mass=100, moisture=0, temperature=150)],
+            expect=rejected('TOPUP_BRANCH_MISMATCH'))
+        s.send('mix.topup-confirm', 'pot', 3, id='T2', samples=[
+            dict(source='B', moisture=0, temperature=150)], lines=[
+            dict(kind='aggregate_bin', source='B', mass=99, moisture=0, temperature=150),
+            dict(kind='binder_lot', source='D', mass=5, temperature=150)],
+            expect=rejected('TOPUP_CHARGE_MISMATCH'))
+        self.assertEqual(s.show('aggregate', 'B')['remaining'], 100)
+        # The aggregate reading on the charge must match the sampled row.
+        s.send('mix.topup-confirm', 'pot', 3, id='T2', samples=[
+            dict(source='B', moisture=0, temperature=150)], lines=[
+            dict(kind='aggregate_bin', source='B', mass=100, moisture=5000, temperature=150),
+            dict(kind='binder_lot', source='D', mass=5, temperature=150)],
+            expect=rejected('TOPUP_READING_MISMATCH'))
+        s.send('mix.charge', 'pot', 2, id='extra', lines=[
+            dict(kind='aggregate_bin', source='A', mass=1, moisture=0, temperature=150)])
+        s.send('mix.topup-confirm', 'pot', 3, id='T2', samples=[
+            dict(source='B', moisture=0, temperature=150)], lines=[
+            dict(kind='aggregate_bin', source='B', mass=100, moisture=0, temperature=150),
+            dict(kind='binder_lot', source='D', mass=5, temperature=150)],
+            expect=rejected('TOPUP_BASIS_CHANGED'))
+
+    def test_only_held_batches_and_old_flow_stays_valid(self):
+        s = self.s
+        plant(s, 1)
+        receipt = batch(s, 'pot', 1, 1, cold=True)
+        self.assertEqual(receipt['detail']['reasons'], ['BATCH_TEMPERATURE'])
+        self.assertEqual(s.show('batch', 'pot')['state'], 'held')
+        s.send('mix.topup-plan', 'pot', 2, id='T', samples=1,
+               bins=[dict(source='A', step=1, limit=1)], binder=dict(source='D', temperature=1700,
+                                                                     step=1, limit=1),
+               scenarios=[dict(A=dict(moisture=0, temperature=1700))],
+               expect=None)
+        self.assertEqual(s.show('aggregate', 'A')['remaining'], 400)
+        self.assertEqual(s.show('batch', 'pot')['state'], 'held')
+        s.send('mix.discard', 'pot', 3)
+        s.send('mix.topup-plan', 'pot', 4, id='T2', samples=1,
+               bins=[dict(source='A', step=1, limit=1)], binder=dict(source='D', temperature=1700,
+                                                                     step=1, limit=1),
+               scenarios=[dict(A=dict(moisture=0, temperature=1700))],
+               expect=rejected('TOPUP_NOT_HELD'))
