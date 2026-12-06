@@ -76,6 +76,18 @@ python3 -B -m pave show --db /tmp/pave-training.sqlite event supply-1
 
 每段从 `awaiting-cut` 经 `cut`、`ready` 到 `curing`、`complete`。最新实切重置准备证据。清理寿命与胶料有效期为半开区间，过期分别报告 `CLEANING_EXPIRED` 与 `SEALANT_EXPIRED`。受潮拒绝灌注时报告 `SUBSTRATE_WET`。100 × 10 × 5 mm 的槽体积为 5000 mm³，`SEAL_VOLUME` 适用于 4500 至 5500 mm³ 之外的申请。初始温区取参照温度加版本偏移，观测可更新温区。按两端槽宽和绝对应变检查 `GAP_TOO_WIDE`、`GAP_TOO_NARROW`、`GAP_NONPOSITIVE`、`STRAIN_EXCEEDED`。已灌失配进入 `refit-required`，实拆转 `removed`，废胶不回库存。固化只累计温窗内已结束、不重叠的区间，`CURE_OVERLAP` 拒绝重叠，`CURE_INCOMPLETE` 表示当前证据仍不足。
 
+## 隔水交接单
+
+| 命令 | `data` 字段 |
+| --- | --- |
+| `isolation.isolate` | `strip`, `rect`, `water_cell`, `protected_cell`, `max_sections` |
+
+`rect` 为 `[x0,y0,x1,y1]` 的半开矩形场地，须由同一条带当前代次的已移交格无空洞铺满，外周视作挡水。水只经共边上正长度的未封区间流过，单点接触不通。只有取自两格当前移交代次、已经完工的接缝段才能封闭共边；用实际边坐标从任一侧登记的段对齐，多段可接齐一条共边，重复覆盖只计一次。独立基面、外边和旧代次完工回执不能填补内缝缺口。
+
+`isolation.isolate` 的对象名即交接单号。签发回执的 `sections` 列出本次复核段的 `joint`、`section`、`generation`、`finish` 完工回执与两端 `handovers` 移交代次，`blocked_edges` 说明隔断的共边，`single_exit` 表示该段单独退出后剩余复核段是否仍能隔水。推荐选择优先保留最多互不依赖的隔断，其次多封共边、多核长度，额度内不超 `max_sections`；申请时无需填写计算模式。仍有串水路径时拒绝并报告 `WATER_PATH`，附 `water_path` 与 `open_edges`；全场完工段足以隔水但所需段数超过额度时拒绝并报告 `REVIEW_LIMIT`，附 `required_sections`。`FIELD_NOT_COVERED`、`CELL_OUTSIDE_FIELD`、`CELL_NOT_HANDED_OVER` 分别表示场地未铺满、铺格越界和格未移交。
+
+签发后的 `joint.thermal` 与拆除、完工都联动交接单：只用该单已复核且仍有效的段重新求路径，够用则保留并记下剩余隔水依据，失去隔断则转 `paused` 并记录触发回执。已暂停的单不会被后续合格测温或新代次自行恢复，须重新签发。`show --db ... isolation <单号>` 可查签发与每次暂停、保留依据；重送原事件只返回原回执。
+
 ## 单位和版本
 
 实测质量、面积、温度、长度、胶量分别为 g、mm²、0.1 °C、mm、mm³，时间为分钟。含水率、筛分和密实度读数用基点。密度、热容、膨胀系数等可写为整数或 `"5/2"` 形式的分数字符串。输出中精确量带 `numerator`、`denominator` 与两位小数 `display`，舍入发生在显示时。规格和温度范围包括两端。发布后的规则名不可重用。新锅、格代次和段代次选用对应规则名，已绑定的版本与原有决定保留在账内。`MISSING_SOURCE`、`OUT_OF_ORDER`、`STALE_GENERATION` 分别表示找不到来源、早于已提交水位、代次与当前实作不符。

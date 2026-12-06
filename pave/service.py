@@ -1,7 +1,8 @@
 """Public event dispatcher shared by command line clients and offline fixtures."""
-from . import joint, mix, strip
+from . import isolation, joint, mix, strip
 
-COMMANDS = {'mix': mix.COMMANDS, 'strip': strip.COMMANDS, 'joint': joint.COMMANDS}
+COMMANDS = {'mix': mix.COMMANDS, 'strip': strip.COMMANDS, 'joint': joint.COMMANDS,
+            'isolation': isolation.COMMANDS}
 
 
 def execute(store, system, action, event):

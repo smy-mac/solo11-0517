@@ -198,3 +198,213 @@ class Baseline(unittest.TestCase):
         self.assertEqual(len(report['finish_decision_history']), 1)
         self.assertEqual(report['placed_volume'], 5000)
         self.assertEqual(s.show('sealant', 'standard')['remaining'], 25000)
+
+    # -- isolation handover orders ---------------------------------------------
+
+    def pave(self, cells, at=0):
+        s = self.s
+        s.send('strip.publish-rule', 'P', at, density='5/2', thickness=[10, 15], cooling=10,
+               roller_temperature=[1400, 1500], initial=9000, increment=200,
+               prediction_min=9600, core_min=9600, cool_max=1300)
+        s.send('strip.open', 'road', at, rule='P', cells=[
+            dict(id=cid, rect=rect) for cid, rect in cells.items()])
+        masses = {cid: (rect[2] - rect[0]) * (rect[3] - rect[1]) * 3 // 100
+                  for cid, rect in cells.items()}
+        total = sum(masses.values())
+        external(s, 'outside', at, mass=total)
+        s.send('strip.unload', 'road', 10, id='u', batch='outside', mass=total,
+               temperature=1500,
+               allocations=[dict(cell=cid, generation=1, mass=mass)
+                            for cid, mass in masses.items()])
+        for cid, (x0, y0, _, _) in cells.items():
+            for index, offset in enumerate((0, 5, 10)):
+                s.send('strip.compact', 'road', 10 + offset, generation=1, cell=cid,
+                       id=f'p{index}')
+            s.send('strip.core', 'road', 30, generation=1, cell=cid, id='core',
+                   x=x0 + 1, y=y0 + 1, density=9600)
+            s.send('strip.handover', 'road', 30, generation=1, cell=cid)
+        return masses
+
+    def open_edge(self, joint_id, cell, side, neighbors, at, sections):
+        s = self.s
+        return s.send('joint.open', joint_id, at, rule='J', source=dict(
+            strip='road', cell=cell, edge=side, neighbors=neighbors),
+            sections=[dict(id=section_id, span=span, reference_cell=cell)
+                      for section_id, span in sections])
+
+    def complete(self, joint_id, section_id, length, at, generation=1):
+        s = self.s
+        s.send('joint.cut', joint_id, at, section=section_id, generation=generation,
+               id=f'cut-{joint_id}-{section_id}-{generation}', length=length, width=10, depth=5)
+        s.send('joint.prep', joint_id, at, section=section_id, generation=generation,
+               action='clean')
+        s.send('joint.prep', joint_id, at + 1, section=section_id, generation=generation,
+               action='dry')
+        s.send('joint.seal', joint_id, at + 2, section=section_id, generation=generation,
+               batch='standard', volume=50 * length, substrate_temperature=200,
+               temperature=200)
+        s.send('joint.cure', joint_id, at + 5, section=section_id, generation=generation,
+               start=at + 3, end=at + 5, temperature=200)
+        s.send('joint.cure', joint_id, at + 8, section=section_id, generation=generation,
+               start=at + 5, end=at + 8, temperature=160)
+        return s.send('joint.finish', joint_id, at + 8, section=section_id,
+                      generation=generation)
+
+    def isolate(self, order, at, water, protected, limit, **extra):
+        s = self.s
+        rect = extra.pop('rect', [0, 0, 20, 20])
+        return s.send('isolation.isolate', order, at, strip='road', rect=rect,
+                      water_cell=water, protected_cell=protected,
+                      max_sections=limit, **extra)
+
+    def test_three_cell_isolation_signs_only_when_gap_closed(self):
+        s = self.s
+        joint_rules(s)
+        self.pave({'a': [0, 0, 10, 20], 'b': [10, 0, 20, 10],
+                   'c': [10, 10, 20, 20]})
+        self.open_edge('ac', 'a', 'right', ['c'], 40, [('ac', [10, 20])])
+        self.open_edge('ab', 'a', 'right', ['b'], 40, [('ab1', [0, 4])])
+        self.open_edge('bc', 'b', 'left', ['a'], 40, [('ab2', [4, 9]), ('ab3', [9, 10])])
+        self.complete('ac', 'ac', 10, 41)
+        denied = self.isolate('order', 60, 'a', 'c', 4, expect=rejected('WATER_PATH'))
+        self.assertIn(['a', 'b', 'c'], [denied['detail']['water_path']])
+        self.assertIn(['a', 'b'], [edge['cells'] for edge in denied['detail']['open_edges']])
+        self.assertIn(['b', 'c'], [edge['cells'] for edge in denied['detail']['open_edges']])
+        self.complete('ab', 'ab1', 4, 61)
+        self.complete('bc', 'ab2', 5, 62)
+        self.isolate('order', 80, 'a', 'c', 4, expect=rejected('WATER_PATH'))
+        self.complete('bc', 'ab3', 1, 81)
+        issued = self.isolate('order', 100, 'a', 'c', 4)
+        self.assertEqual(issued['result'], 'accepted')
+        detail = issued['detail']
+        self.assertEqual(detail['selected'], 4)
+        self.assertEqual(detail['available'], 4)
+        self.assertEqual(detail['barriers'], 0)
+        self.assertIn(['a', 'b'], [edge['cells'] for edge in detail['blocked_edges']])
+        self.assertNotIn(['b', 'c'], [edge['cells'] for edge in detail['blocked_edges']])
+        report = s.show('isolation', 'order')
+        self.assertEqual(report['state'], 'active')
+        self.assertEqual(sorted(segment['section'] for segment in report['reviewed']),
+                         ['ab1', 'ab2', 'ab3', 'ac'])
+        for segment in report['reviewed']:
+            self.assertIn(segment['generation'], (1,))
+            self.assertEqual(segment['cells'], ['a', 'b'] if segment['section'] != 'ac' else ['a', 'c'])
+        self.assertTrue(all(segment['single_exit'] is False for segment in report['reviewed']))
+        self.assertEqual([review['decision'] for review in report['reviews']], ['issued'])
+
+    def test_independent_substrate_cannot_fill_interior_gap(self):
+        s = self.s
+        joint_rules(s)
+        self.pave({'a': [0, 0, 10, 10], 'b': [10, 0, 20, 10]})
+        self.open_edge('ab', 'a', 'right', ['b'], 40, [('ab1', [0, 4])])
+        s.send('joint.substrate', 'old', 40, grid_length=1000, edge_length=1000,
+               temperature=200, proof='既有基面证明')
+        s.send('joint.open', 'foreign', 40, source=dict(substrate='old'), rule='J', sections=[
+            dict(id='rest', span=[4, 10])])
+        self.complete('ab', 'ab1', 4, 41)
+        self.complete('foreign', 'rest', 6, 42)
+        refused = s.send('isolation.isolate', 'order', 60, strip='road', rect=[0, 0, 20, 10],
+                         water_cell='a', protected_cell='b', max_sections=2,
+                         expect=rejected('WATER_PATH'))
+        self.assertEqual([(segment['joint'], segment['section'])
+                          for segment in refused['detail']['available_sections']],
+                         [('ab', 'ab1')])
+
+    def test_straight_strip_recommends_robust_selection_and_refit_chain(self):
+        s = self.s
+        joint_rules(s)
+        rects = {'a': [0, 0, 10, 10], 'b': [10, 0, 20, 10],
+                 'c': [20, 0, 30, 10], 'd': [30, 0, 40, 10]}
+        self.pave(rects)
+        self.open_edge('ab', 'a', 'right', ['b'], 40, [('ab', [0, 10])])
+        self.open_edge('bcd', 'b', 'right', ['c'], 40, [('bc1', [0, 4]), ('bc2', [4, 10])])
+        self.open_edge('cd', 'c', 'right', ['d'], 40, [('cd1', [0, 4]), ('cd2', [4, 10])])
+        self.complete('ab', 'ab', 10, 41)
+        self.complete('bcd', 'bc1', 4, 42)
+        self.complete('bcd', 'bc2', 6, 43)
+        self.complete('cd', 'cd1', 4, 44)
+        self.complete('cd', 'cd2', 6, 45)
+        issued = s.send('isolation.isolate', 'order', 60, strip='road',
+                        rect=[0, 0, 40, 10], water_cell='a', protected_cell='d',
+                        max_sections=3)
+        detail = issued['detail']
+        self.assertTrue(detail['barriers'] >= 2)
+        self.assertEqual(detail['selected'], 3)
+        self.assertEqual([segment['section'] for segment in detail['sections']],
+                         ['ab', 'bc1', 'bc2'])
+        self.assertIn(['a', 'b'], [edge['cells'] for edge in detail['blocked_edges']])
+        self.assertIn(['b', 'c'], [edge['cells'] for edge in detail['blocked_edges']])
+        self.assertNotIn(['c', 'd'], [edge['cells'] for edge in detail['blocked_edges']])
+        self.assertEqual([segment['single_exit'] for segment in detail['sections']],
+                         [True, True, True])
+        s.send('joint.thermal', 'ab', 100, section='ab', generation=1,
+               targets=[2400, 2600], expect=defective('STRAIN_EXCEEDED'))
+        report = s.show('isolation', 'order')
+        self.assertEqual(report['state'], 'active')
+        self.assertEqual([segment['section'] for segment in report['reviewed']], ['bc1', 'bc2'])
+        self.assertEqual([review['decision'] for review in report['reviews']],
+                         ['issued', 'retained'])
+        s.send('joint.thermal', 'bcd', 110, section='bc1', generation=1,
+               targets=[2400, 2600], expect=defective('STRAIN_EXCEEDED'))
+        report = s.show('isolation', 'order')
+        self.assertEqual(report['state'], 'paused')
+        self.assertEqual(report['pause']['reasons'], ['ISOLATION_LOST'])
+        self.assertEqual([segment['section'] for segment in report['pause']['removed_sections']],
+                         ['bc1'])
+        self.assertEqual(s.show('section', 'cd', 'cd1')['state'], 'complete')
+        self.assertEqual(s.show('section', 'cd', 'cd2')['state'], 'complete')
+        # A good measurement never revives a paused order, and replaying the
+        # original observation does not record another handover change.
+        s.send('joint.thermal', 'bcd', 120, section='bc2', generation=1, targets=[180, 220])
+        self.assertEqual(s.show('isolation', 'order')['state'], 'paused')
+        reviews = len(s.show('isolation', 'order')['reviews'])
+        s.reopen_and_replay()
+        self.assertEqual(len(s.show('isolation', 'order')['reviews']), reviews)
+        self.assertEqual(s.show('isolation', 'order')['state'], 'paused')
+        # A fresh generation may be used by a new order, never by the paused one.
+        s.send('joint.remove', 'bcd', 130, section='bc1', generation=1, volume=200)
+        s.send('joint.thermal', 'bcd', 130, section='bc1', generation=2, targets=[200, 200])
+        self.complete('bcd', 'bc1', 4, 131, generation=2)
+        self.assertEqual(s.show('isolation', 'order')['state'], 'paused')
+        renewed = s.send('isolation.isolate', 'order2', 160, strip='road',
+                         rect=[0, 0, 40, 10], water_cell='a', protected_cell='d',
+                         max_sections=3)
+        self.assertEqual([(segment['section'], segment['generation'])
+                          for segment in renewed['detail']['sections'] if segment['section'] == 'bc1'],
+                         [('bc1', 2)])
+        self.assertEqual(s.show('isolation', 'order2')['state'], 'active')
+
+    def test_review_limit_is_distinct_from_residual_water_path(self):
+        s = self.s
+        joint_rules(s)
+        self.pave({'a': [0, 0, 10, 10], 'b': [10, 0, 20, 10],
+                   'c': [0, 10, 10, 20], 'd': [10, 10, 20, 20]})
+        self.open_edge('ab', 'b', 'left', ['a'], 40, [('ab1', [0, 4]), ('ab2', [4, 10])])
+        self.open_edge('ac', 'a', 'top', ['c'], 40, [('ac1', [0, 4]), ('ac2', [4, 10])])
+        for joint_id, section, length, at in (
+                ('ab', 'ab1', 4, 41), ('ab', 'ab2', 6, 42),
+                ('ac', 'ac1', 4, 43), ('ac', 'ac2', 6, 44)):
+            self.complete(joint_id, section, length, at)
+        limited = s.send('isolation.isolate', 'order', 80, strip='road',
+                         rect=[0, 0, 20, 20], water_cell='a', protected_cell='d',
+                         max_sections=3, expect=rejected('REVIEW_LIMIT'))
+        self.assertEqual(limited['detail']['required_sections'], 4)
+        self.assertEqual(len(limited['detail']['available_sections']), 4)
+        granted = s.send('isolation.isolate', 'order', 81, strip='road',
+                         rect=[0, 0, 20, 20], water_cell='a', protected_cell='d',
+                         max_sections=4)
+        self.assertEqual(granted['result'], 'accepted')
+        self.assertEqual(granted['detail']['selected'], 4)
+
+    def test_field_must_tile_and_be_handed_over(self):
+        s = self.s
+        self.pave({'a': [0, 0, 10, 10], 'b': [10, 0, 20, 10]})
+        missing = s.send('isolation.isolate', 'order', 40, strip='road',
+                         rect=[0, 0, 20, 20], water_cell='a', protected_cell='b',
+                         max_sections=1, expect=rejected('FIELD_NOT_COVERED'))
+        overlap = s.send('isolation.isolate', 'order', 40, strip='road',
+                         rect=[0, 0, 5, 20], water_cell='a', protected_cell='b',
+                         max_sections=1, expect=rejected('CELL_OUTSIDE_FIELD'))
+        vague = s.send('isolation.isolate', 'order', 40, strip='road',
+                       rect=[0, 0, 20, 10], water_cell='a', protected_cell='b',
+                       max_sections=1, mode='minimum', expect=rejected('INVALID_INPUT'))

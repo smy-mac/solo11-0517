@@ -39,6 +39,13 @@ def section(s, jid, cid, generation, minute):
     return result
 
 
+def isolation(s, identity):
+    result = s.get('isolation_order', identity, ordered=False)
+    result['reviews'] = s.history('isolation_review', key('isolation_order', identity))
+    result['live'] = result['state'] == 'active'
+    return result
+
+
 def show(s, kind, identity, sub=None, generation=None, minute=None):
     with s.db:
         s.db.execute('BEGIN')
@@ -50,6 +57,8 @@ def snapshot(s, kind, identity, sub, generation, minute):
         receipt = s.receipt(identity)
         require(receipt is not None, 'EVENT_NOT_FOUND')
         return receipt
+    if kind == 'isolation':
+        return isolation(s, identity)
     if kind in ('batch', 'aggregate', 'binder', 'sealant'):
         table = {'batch': 'mix_batch', 'aggregate': 'aggregate_bin', 'binder': 'binder_lot',
                  'sealant': 'sealant_batch'}[kind]

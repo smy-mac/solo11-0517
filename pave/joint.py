@@ -1,5 +1,5 @@
 """Independent section work, sealant debits, thermal refits and cure."""
-from . import curing, strip
+from . import curing, isolation, strip
 from .store import (Rejection, array, exact, fields, fraction, inside, integer, interval,
                     key, name, rational, require)
 
@@ -285,6 +285,8 @@ def action(s, obj, d, g, kind):
         table = 'removal_receipt'
     s.record(table, owner, g, receipt_id, evidence)
     s.put('joint_section', identity, section)
+    if kind in ('thermal', 'remove', 'finish'):
+        isolation.refresh(s, joint_id=obj)
     return version, reasons, evidence
 
 

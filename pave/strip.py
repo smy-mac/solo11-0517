@@ -1,5 +1,5 @@
 """Paving geometry, actual unloads and individual cell generations."""
-from . import compaction
+from . import compaction, isolation
 from .store import (Rejection, array, exact, fields, fraction, inside, integer,
                     interval, key, name, rational, require)
 
@@ -179,6 +179,7 @@ def action(s, obj, d, g, kind):
         strip['cells'][cid] = g + 1
         s.put('paving_strip', obj, strip)
     save(s, cell)
+    isolation.refresh(s, strip_id=obj)
     return version, reasons, evidence
 
 
