@@ -6,10 +6,11 @@ from fractions import Fraction
 
 ENTITIES = ('aggregate_bin binder_lot recipe_version grading_version mix_batch '
             'paving_strip paving_cell strip_rule joint joint_section joint_rule '
-            'sealant_spec sealant_batch substrate').split()
+            'sealant_spec sealant_batch substrate roller_shift').split()
 EVIDENCE = ('actual_charge inventory_movement batch_decision unload_receipt roller_pass '
             'core_sample handover cut_receipt preparation_event seal_event cure_interval '
-            'thermal_observation removal_receipt finish_decision').split()
+            'thermal_observation removal_receipt finish_decision roller_plan '
+            'roller_downtime').split()
 RATIONAL = {'binder_ratio', 'mass_range', 'evaporation', 'density', 'alpha',
             'strain', 'thickness', 'cooling', 'heat_capacity'}
 
@@ -187,6 +188,15 @@ class Store:
     def receipt(self, event_id):
         row = self.db.execute('SELECT receipt FROM events WHERE event_id=?', (event_id,)).fetchone()
         return json.loads(row[0]) if row else None
+
+    def receipts(self, kind, obj=None):
+        sql = "SELECT receipt FROM events WHERE json_extract(payload, '$.type') = ?"
+        params = [kind]
+        if obj is not None:
+            sql += " AND json_extract(payload, '$.object') = ?"
+            params.append(obj)
+        sql += ' ORDER BY seq'
+        return [json.loads(row[0]) for row in self.db.execute(sql, params)]
 
     def decisions(self, kind, obj, child_field, child, generation):
         rows = self.db.execute("""SELECT payload, receipt FROM events

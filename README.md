@@ -55,6 +55,22 @@ python3 -B -m pave show --db /tmp/pave-training.sqlite event supply-1
 
 条带格从 `awaiting-unload` 到 `awaiting-handover`，达标后 `handed-over`。未移交格可清除至 `removed`，原扣锅质量转废。已放行自产锅和独立外供锅共享卸料入口。每格厚度使用该格实卸量、面积和规则密度。25000 g、1000000 mm²、5/2 g/cm³ 得到 10 mm，少 1 g 发出 `THICKNESS_LOW`。越过冷却有效窗的遍次保留 `ROLLER_TOO_COLD` 或 `ROLLER_TOO_HOT`，预测值保持不变。移交同时检查 `PREDICTED_DENSITY_LOW`、`CORE_MISSING`、`CORE_DENSITY_LOW`、`NOT_COOL` 等。`CORE_OUTSIDE_CELL` 使用半开矩形判定。
 
+## 压路机离线排班
+
+| 命令 | `data` 字段 |
+| --- | --- |
+| `roller open-shift` | `roller`, `strip`, `start`, `start_minute`, `cells`（每项 `cell`, `generation`, `point`, `duration`），作业点用 `points`（`id` 与整数 `coordinate`）或整数分钟 `travel` 矩阵（每项 `from`, `to`, `minutes`）给出，可选 `policy`（`robust` 或 `earliest`，默认 `robust`） |
+| `roller downtime` | 停机单 `id`, `start`, `minutes` |
+| `roller continue` | 可选 `policy`，否则沿用上一版口径 |
+
+开班登记一台压路机、起始作业点和分钟、各作业点之间的整数转场用时、每格一道碾压的正整数用时，以及本班负责的当前格代次。每班最多八格、十二道待做碾压。欠道数由原 `prediction_min` 门槛与格上已有有效遍次算出；尚未实卸、没有碾压窗或不欠道的格不能入班。排班只读原 `compaction.window` 的温窗裁定，按每道**完成分钟**是否落入半开温窗判定，允许在作业点等待越过高温上限，也允许同一格的多道碾压分开做。`NO_ROLLER_WINDOW`、`WINDOW_MISSED` 表示排不出可执行表，此时机器和各格均不被占用。
+
+`earliest` 最小化全班预计完工分钟；默认的 `robust` 以该表为底，仅当换一个首道能换来严格更大的停机余量时才改道。回执给出 `finish`（预计完工分钟）、`slack`（首道完成后还能容纳的最长停机分钟）和逐条授权（`cell`, `point`, `start`, `end`, `arrival`, `waited`）。
+
+转场与实碾独占机器。受班表管理的格在 `strip compact` 中须同时报 `shift`, `version`, `start`, `end`：机读回执与原 `roller_pass` 实绩在同一事务提交，并核对从上一实作位置出发的转场是否来得及。省略班表字段（`SCHEDULE_FIELDS_REQUIRED`）、引用旧版（`STALE_PLAN_VERSION`）、与授权分钟或停机区间重叠（`PASS_NOT_AUTHORISED`、`ROLLER_OCCUPIED`）都不能另记一道；同键重传只回原回执、不重复计遍。未纳入班表的格仍按原口径直接报送。
+
+首道完成后报送停机：剩余授权立即置为 `invalidated`，班表进入 `awaiting-continuation`。`roller continue` 从压路机实际停下的作业点和停机结束分钟续排，已兑现的前缀不动，绝不把机器挪回原点或重做已完成的道；续排成功生成新版本授权，失窗则拒绝（`WINDOW_MISSED`，回执 `detail.losses` 给出失窗格和原因），班表由 `show shift` 判为 `failed`。先完成的格仍可照常取芯、移交，失窗格即使芯样合格也会因预测密实度不足被移交挡住。`show shift <id>` 可查当前作业表、计划与停机历史、已做遍次、续排拒绝与失窗原因。
+
 ## 分段灌封
 
 | 命令 | `data` 字段 |

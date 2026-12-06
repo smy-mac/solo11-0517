@@ -1,6 +1,34 @@
 """Read consistent snapshots with supporting historical receipts."""
-from . import compaction, joint
+from . import compaction, joint, roller
 from .store import key, require
+
+
+def shift(s, identity):
+    result = s.get('roller_shift', roller.shift_key(identity), ordered=False)
+    result['plan_history'] = s.history('roller_plan', roller.shift_key(identity))
+    result['downtime_history'] = s.history('roller_downtime', roller.shift_key(identity))
+    result['plan_receipts'] = s.receipts('roller.open-shift', identity) + [
+        receipt for receipt in s.receipts('roller.continue', identity)
+        if receipt['result'] != 'rejected']
+    result['continuation_rejections'] = [
+        receipt for receipt in s.receipts('roller.continue', identity)
+        if receipt['result'] == 'rejected']
+    # A rejected continuation is persisted as an event receipt even though its
+    # entity mutations rolled back; derive the terminal failure state from it.
+    if result['state'] == 'awaiting-continuation' and result['continuation_rejections']:
+        result['state'] = 'failed'
+        result['losses'] = [receipt['detail'] for receipt in result['continuation_rejections']
+                            if isinstance(receipt.get('detail'), dict)]
+    done = set(result['done'])
+    result['completed_passes'] = [auth for seq, auth in enumerate(result['authorizations'])
+                                  if seq in done]
+    result['open_passes'] = [auth for seq, auth in enumerate(result['authorizations'])
+                             if seq not in done and auth['state'] == 'open']
+    result['done_count'] = {cid: 0 for cid in result['cells']}
+    for auth in result['completed_passes']:
+        result['done_count'][auth['cell']] += 1
+    return result
+
 
 
 def cell(s, strip, cid, generation, minute):
@@ -50,6 +78,8 @@ def snapshot(s, kind, identity, sub, generation, minute):
         receipt = s.receipt(identity)
         require(receipt is not None, 'EVENT_NOT_FOUND')
         return receipt
+    if kind == 'shift':
+        return shift(s, identity)
     if kind in ('batch', 'aggregate', 'binder', 'sealant'):
         table = {'batch': 'mix_batch', 'aggregate': 'aggregate_bin', 'binder': 'binder_lot',
                  'sealant': 'sealant_batch'}[kind]

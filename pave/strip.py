@@ -1,5 +1,5 @@
 """Paving geometry, actual unloads and individual cell generations."""
-from . import compaction
+from . import compaction, roller
 from .store import (Rejection, array, exact, fields, fraction, inside, integer,
                     interval, key, name, rational, require)
 
@@ -127,7 +127,9 @@ def unload(s, obj, d, g):
 
 def action(s, obj, d, g, kind):
     required = {'compact': 'id', 'core': 'id x y density', 'handover': '', 'remove': 'mass'}
-    fields(d, ('cell ' + required[kind]).strip(), 'rule' if kind == 'remove' else '')
+    optional = ('shift version start end' if kind == 'compact'
+                else 'rule' if kind == 'remove' else '')
+    fields(d, ('cell ' + required[kind]).strip(), optional)
     cid = name(d['cell'])
     g = integer(g, 1)
     cell = current(s, obj, cid, g)
@@ -138,6 +140,13 @@ def action(s, obj, d, g, kind):
     evidence = dict(event_id=s.event_id, minute=s.minute, generation=g, version=version)
     reasons = []
     if kind == 'compact':
+        managed = roller.find_shift(s, obj, cid)
+        schedule_fields = {'shift', 'version', 'start', 'end'} & d.keys()
+        if managed is not None:
+            require(schedule_fields == {'shift', 'version', 'start', 'end'}, 'SCHEDULE_FIELDS_REQUIRED')
+            shift, authorisation = roller.scheduled(s, obj, cid, g, d, s.minute)
+        else:
+            require(not schedule_fields, 'SHIFT_NOT_FOUND')
         temp = compaction.temperature(cell, rule, s.minute)
         effective = inside(temp, rule['roller_temperature'])
         cell['effective_passes'] += int(effective)
@@ -145,7 +154,12 @@ def action(s, obj, d, g, kind):
             reasons = ['ROLLER_TOO_COLD' if temp < rule['roller_temperature'][0] else 'ROLLER_TOO_HOT']
         evidence.update(id=name(d['id']), effective=effective, temperature=exact(temp), reasons=reasons,
                         predicted=min(10000, rule['initial'] + cell['effective_passes'] * rule['increment']))
+        if managed is not None:
+            evidence.update(shift=shift['id'], plan_version=shift['version'],
+                            start=integer(d['start'], 0))
         s.record('roller_pass', owner, g, evidence['id'], evidence)
+        if managed is not None:
+            roller.mark_done(s, shift, authorisation)
     elif kind == 'core':
         x, y = integer(d['x']), integer(d['y'])
         x0, y0, x1, y1 = cell['rect']
