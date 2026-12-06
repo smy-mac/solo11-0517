@@ -24,6 +24,12 @@ python3 -B -m pave show --db /tmp/pave-training.sqlite event supply-1
 
 `show` 也可用 `aggregate A`、`binder D`、`sealant standard` 查逐源账，或用 `strip road`、`joint seam` 查当前全貌。`cell road a`、`section seam x` 可加 `--generation 1` 查旧代，或用 `--minute 20` 查询有效碾压余时或清理时效。查询分钟用于当前快照的公式求值，历史决定保留原有评价时点和证据。
 
+## 接缝准备清单的轻量刷新
+
+班组每隔几分钟只需要各段的**当前代次、绑定规则、施工状态和准备阻塞原因**，不必每次展开整条缝的实切、准备、灌胶与完工回执。`query.refresh(store, 'seam', minute=14)`（CLI：`python3 -B -m pave refresh --db /tmp/pave-training.sqlite --joint seam --minute 14`）第一次返回全缝清单和不透明凭据 `credential`，响应同时给出本次看清的已提交账况水位 `as_of_seq` 与评价分钟 `minute`。之后携带同一凭据再查（`--credential ... --minute 15`），只返回相对该凭据确实变化的段，并带回同一枚已推进的凭据；把各次 `sections` 增量应用到上次清单后，所得四个字段与同一账况、同一评价分钟下 `show joint` 的对应字段完全一致。
+
+凭据保存在账簿内的 `refresh_credential` / `refresh_seen` / `refresh_meta` 表（旧账首次刷新时自动建表，只做一次本地准备），退出程序、重开账簿后仍可使用；每枚凭据是一个独立班组游标，同一条缝可有多枚停在不同进度的凭据。变化判定同时依据两条廉价索引：凭据水位之后的段快照写入序号（按提交序号而非事件分钟，因此补录其他段较早分钟的合法作业也会出现），以及清理寿命到期分钟索引（实账未添一笔，评价分钟越过 `clean.minute + cleaning_life` 也会把 `ready` 撤为 `cut` 并给出 `CLEANING_EXPIRED`）。实拆换代后只交付新代当前记录（如 `generation=2, state=awaiting-cut, blockers=['NO_CUT']`），旧代的灌胶与实拆证据仍由 `show section seam x --generation 1` 查账。默认收敛到最新已提交账况：同一分钟内受潮、重新清理、重新干燥的连续实作，从最初 `ready` 凭据看可能无需替换该段；而持有受潮时凭据的另一班组一定会收到恢复 `ready` 的增量。需要逐步保留中间账况时，在每笔实作之间各刷新一次即可逐帧收到 `SUBSTRATE_WET`、`DRYING_MISSING` 等真实存在过的状态。原报送重传、业务拒绝和写入回滚都不产生段状态变化。`ready` 仅表示准备条件齐全，实灌仍走 `joint seal` 原入口核对胶批、灌量与温度。
+
 相同事件键及规范化载荷返回原回执。`EVENT_CONFLICT` 表示同键异文。业务拒绝保留回执，补办使用新键并以 `retry_of` 引用原事件。SQLite 故障回滚业务和回执，查无原回执后可以重传原键。分钟在实际影响对象、库存与依赖上单调递增，同分钟按提交序号排序。退出码 `0` 对应 `accepted` 和 `accepted_nonconforming`，`2` 对应 `rejected`，`3` 对应 `storage_failure`。`accepted_nonconforming` 表示已经发生的实作或已记录的核定未满足条件。
 
 ## 拌和生产

@@ -38,6 +38,12 @@ def parser():
     show.add_argument('sub', nargs='?')
     show.add_argument('--generation', type=int)
     show.add_argument('--minute', type=int)
+    show.add_argument('--credential', help='接缝刷新凭据；提供时走轻量增量刷新（仅 joint）')
+    refresh = sub.add_parser('refresh', help='轻量刷新接缝准备清单（凭据增量）')
+    refresh.add_argument('--db', required=True)
+    refresh.add_argument('--joint', help='缝名；持有 --credential 时可省略，以凭据所记缝为准')
+    refresh.add_argument('--minute', type=int, help='评价分钟；缺省取账簿最新报送分钟')
+    refresh.add_argument('--credential', help='首次刷新返回的凭据；省略则返回全缝清单并签发凭据')
     for system, commands in COMMANDS.items():
         operations = sub.add_parser(system).add_subparsers(dest='action', required=True)
         for action in commands:
@@ -69,7 +75,20 @@ def main(argv=None):
                         integer(args.generation, 1)
                     if args.minute is not None:
                         integer(args.minute, 0)
-                    output['detail'] = query.show(store, args.kind, args.object, args.sub, args.generation, args.minute)
+                    if getattr(args, 'credential', None) is not None:
+                        require(args.kind == 'joint', 'INVALID_INPUT')
+                        output['detail'] = query.refresh(
+                            store, args.object, args.minute, args.credential)
+                    else:
+                        output['detail'] = query.show(
+                            store, args.kind, args.object, args.sub,
+                            args.generation, args.minute)
+                elif args.system == 'refresh':
+                    require(args.joint is not None or args.credential is not None, 'MISSING_SOURCE')
+                    if args.minute is not None:
+                        integer(args.minute, 0)
+                    output['detail'] = query.refresh(
+                        store, args.joint, args.minute, args.credential)
                 else:
                     text = Path(args.event).read_text(encoding='utf-8') if args.event else args.json
                     event = json.loads(text, object_pairs_hook=json_object)
